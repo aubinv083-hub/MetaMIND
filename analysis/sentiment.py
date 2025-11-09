@@ -15,6 +15,7 @@ def _normalize_weights(values: List[float]) -> List[float]:
     return [v / total for v in values]
 
 
+
 def heuristic_sentiment_from_hypotheses(hypotheses: List[Dict[str, Any]]) -> Tuple[str, float]:
     """
     Deterministic fallback sentiment from ToM/Domain hypotheses using config-driven
