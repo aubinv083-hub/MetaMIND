@@ -1,5 +1,6 @@
 from typing import Any, Dict, List, Tuple, Optional
 import math
+import json
 from llm_interface.base_llm import BaseLLM
 from prompts.prompt_templates import EXTRA_SENTIMENT_PROMPTS
 from utils.helpers import parse_json_from_string
@@ -103,217 +104,219 @@ def _top_k_hypotheses(hypotheses: List[Dict[str, Any]], k: int = 5) -> List[Dict
         return float(h.get("score", h.get("p_cond", 0.0)))
     return sorted(hypotheses, key=key, reverse=True)[:k]
 
-def synthesize_with_llm(
-    llm: BaseLLM,
-    user_input: str,
-    conversation_context: List[Dict[str, str]],
-    hypotheses: List[Dict[str, Any]],
-    max_retries: int = 1
+
+def _safe_float_convert(value: Any, default: float = 0.5) -> float:
+    """
+    Convertit en toute sécurité une valeur (qui peut être un str, float, int) en float.
+    Traduit "high", "medium", "low" en chiffres.
+    """
+    if isinstance(value, (float, int)):
+        return float(value)
+
+    if isinstance(value, str):
+        value_lower = value.lower().strip().strip('"')  # Nettoie aussi les guillemets cassés
+
+        # Tente une conversion directe (ex: "0.8")
+        try:
+            return float(value_lower)
+        except ValueError:
+            # Gère les mots (ex: "high")
+            if value_lower == "high":
+                return 0.9
+            if value_lower == "medium":
+                return 0.6
+            if value_lower == "low":
+                return 0.3
+
+    # Fallback pour None ou des types inconnus
+    return default
+
+
+def generate_full_analysis_with_llm(
+        llm: BaseLLM,
+        user_input: str,
+        conversation_context: List[Dict[str, str]],
+        hypotheses: List[Dict[str, Any]],
+        max_retries: int = 1
 ) -> Optional[Dict[str, Any]]:
-    C_t = _format_context(conversation_context)
-    top = _top_k_hypotheses(hypotheses)
-    prompt = EXTRA_SENTIMENT_PROMPTS["SENTIMENT_SYNTHESIS_JSON"].format(
-        u_t=user_input,
-        C_t=C_t,
-    ) + "\nTop Hypotheses (H):\n" + str(top)
-
-    last_text = None
-    for _ in range(max_retries + 1):
-        last_text = llm.generate(prompt, temperature=0.3, max_tokens=350)
-        parsed = parse_json_from_string(last_text)
-        if parsed:
-            parsed["source"] = "metamind"
-            return parsed
-        prompt = prompt + "\nReminder: Return ONLY valid JSON."
-
-    return None
-
-def extract_aspects_with_llm(
-    llm: BaseLLM,
-    user_input: str,
-    conversation_context: List[Dict[str, str]],
-    max_retries: int = 1
-) -> List[Dict[str, Any]]:
-    C_t = _format_context(conversation_context)
-    prompt = EXTRA_SENTIMENT_PROMPTS["ASPECT_EXTRACTION_JSON"].format(u_t=user_input, C_t=C_t)
-
-    last_text = None
-    for _ in range(max_retries + 1):
-        last_text = llm.generate(prompt, temperature=0.3, max_tokens=250)
-        parsed = parse_json_from_string(last_text)
-        if parsed and isinstance(parsed.get("aspects"), list):
-            return parsed["aspects"]
-        prompt = prompt + "\nIMPORTANT: Output ONLY JSON matching the schema."
-
-    return []
-
-def generate_recommendation_with_llm(
-    llm: BaseLLM,
-    user_input: str,
-    conversation_context: List[Dict[str, str]],
-    aspects: List[Dict[str, Any]],
-    polarity: str,
-    intensity: float,
-    max_retries: int = 1,
-) -> Dict[str, Any]:
     """
-    Third-stage insight generator. Produces a concise JSON with:
-    - summary: one-sentence overview
-    - drivers: brief explanation referencing aspects/evidence
-    - actions: short recommendations list (may be empty for positive sentiment)
+    Appel LLM unique pour générer la synthèse, les aspects ET la recommandation.
+    MAJ : Utilise _safe_float_convert pour "intensity" et "confidence".
     """
     C_t = _format_context(conversation_context)
-    aspects_json = str(aspects)
-    prompt = EXTRA_SENTIMENT_PROMPTS["RECOMMENDATION_SUMMARY_JSON"].format(
+    top_hypotheses = _top_k_hypotheses(hypotheses)
+    hypotheses_json = json.dumps(top_hypotheses, indent=2)
+
+    prompt_info = EXTRA_SENTIMENT_PROMPTS["FULL_ANALYSIS_JSON"]
+    prompt_template = prompt_info["prompt"]
+    schema = prompt_info["schema"]
+
+    prompt = prompt_template.format(
         u_t=user_input,
         C_t=C_t,
-        polarity=polarity,
-        intensity=intensity,
-        aspects_json=aspects_json,
+        hypotheses_json=hypotheses_json
     )
 
     last_text = None
     for _ in range(max_retries + 1):
-        last_text = llm.generate(prompt, temperature=0.3, max_tokens=240)
+        last_text = llm.generate(prompt, response_schema=schema, temperature=0.3, max_tokens=8192)  # Gardez 8192 ici
         parsed = parse_json_from_string(last_text)
-        if parsed and all(k in parsed for k in ("summary", "drivers", "actions")):
+
+        if not isinstance(parsed, dict):
+            print(f"[Metamind] Failed to parse full analysis, response was not a dict. Response: {last_text}")
+            continue
+
+        # --- DÉBUT DE LA LOGIQUE DE PARSING ROBUSTE V2 ---
+
+        # Le LLM imbrique parfois sa réponse dans "sentiment_analysis".
+        # Nous définissons le dictionnaire "racine" à analyser.
+        analysis_root = parsed
+        if "sentiment_analysis" in parsed and isinstance(parsed["sentiment_analysis"], dict):
+            analysis_root = parsed["sentiment_analysis"]
+            print("[Metamind] Note: LLM nested response in 'sentiment_analysis' key. Adapting.")
+
+        def find_key(d, keys):
+            for k in keys:
+                if k in d:
+                    return d[k]
+            return None
+
+        # Cherche les clés dans la racine d'analyse (qui peut être 'parsed' ou 'parsed["sentiment_analysis"]')
+        polarity = find_key(analysis_root, ["polarity", "polarite"])
+        raw_intensity = find_key(analysis_root, ["intensity"])
+        raw_confidence = find_key(analysis_root, ["confidence"])
+        evidence = find_key(analysis_root, ["evidence"])
+
+        # Les aspects et la recommandation sont parfois à la racine principale ('parsed')
+        # même si le reste est imbriqué. Nous vérifions les deux niveaux.
+        aspects = find_key(parsed, ["aspects", "aspect_extraction"])
+        if aspects is None:  # S'ils ne sont pas à la racine, vérifiez à l'intérieur de 'sentiment_analysis'
+            aspects = find_key(analysis_root, ["aspects", "aspect_extraction"])
+
+        reco = find_key(parsed, ["recommendation"])
+        if reco is None:  # Idem
+            reco = find_key(analysis_root, ["recommendation"])
+
+        # Si on a trouvé les 3 clés
+        if polarity and aspects is not None and reco:
+            print("[Metamind] Note: LLM returned data, adapting to internal schema.")
+
+            # Utiliser notre nouvelle fonction "anti-crash"
+            intensity_float = _safe_float_convert(raw_intensity, 0.5)
+            confidence_float = _safe_float_convert(raw_confidence, 0.5)
+            evidence_str = str(evidence) if evidence else "N/A"  # S'assurer que evidence n'est pas None
+
             return {
-                "summary": str(parsed.get("summary", "")).strip(),
-                "drivers": str(parsed.get("drivers", "")).strip(),
-                "actions": [str(a) for a in (parsed.get("actions") or [])],
+                "polarity": str(polarity),
+                "intensity": intensity_float,
+                "confidence": confidence_float,
+                "evidence": evidence_str,
+                "aspects": aspects if isinstance(aspects, list) else [],
+                "recommendation": reco if isinstance(reco, dict) else {
+                    "summary": "N/A", "drivers": "N/A", "actions": []
+                }
             }
-        prompt += "\nIMPORTANT: Output ONLY valid JSON with keys summary, drivers, actions."
 
-    # Deterministic fallback
-    pos_aspects = [a for a in aspects if str(a.get("sentiment", "")).lower() == "positive"]
-    neg_aspects = [a for a in aspects if str(a.get("sentiment", "")).lower() == "negative"]
+        # --- FIN DE LA LOGIQUE DE PARSING ROBUSTE V2 ---
 
-    if str(polarity).lower() == "positive":
-        why = ", ".join({a.get("name", "") for a in pos_aspects if a.get("name")}) or "positive experience"
-        return {
-            "summary": "Overall positive: customer appears satisfied.",
-            "drivers": f"Strengths in {why}.",
-            "actions": ["Maintain strengths and monitor for consistency."],
-        }
-    else:
-        issues = ", ".join({a.get("name", "") for a in neg_aspects if a.get("name")}) or "some issues"
-        actions: List[str] = []
-        for a in neg_aspects[:3]:
-            name = a.get("name") or "an issue"
-            actions.append(f"Investigate and address {name}.")
-        if not actions:
-            actions = ["Review user feedback and prioritize top pain points."]
-        return {
-            "summary": "Neutral/negative: improvement opportunities identified.",
-            "drivers": f"Concerns around {issues}.",
-            "actions": actions,
-        }
+        prompt = prompt + "\nReminder: Return ONLY valid JSON."
+
+    print(f"[Metamind] Failed to parse full analysis. Last response: {last_text}")
+    return None
+
+# Dans analysis/sentiment.py, fonction extract_aspects_with_llm
+# Dans sentiment.py
+# Dans analysis/sentiment.py
 
 def metamind_sentiment_json(
-    llm: BaseLLM,
-    user_input: str,
-    conversation_context: List[Dict[str, str]],
-    hypotheses: List[Dict[str, Any]],
+        llm: BaseLLM,
+        user_input: str,
+        conversation_context: List[Dict[str, str]],
+        # NOUS SUPPRIMONS L'ARGUMENT 'hypotheses' - il sera généré ici
 ) -> Dict[str, Any]:
     """
-    End-to-end MetaMind sentiment using both LLM synthesis and heuristic fallback.
-
-    Returns an approximate SentimentResult-like dict. Pipeline may normalize via schema.
+    Pipeline MetaMind de bout en bout, AVEC le DomainAgent robuste.
     """
-    # Enrich or create hypotheses via ToM + Domain when not provided
-    if not hypotheses:
+
+    # --- ÉTAPE 0: Initialisation des agents ---
+    try:
+        social_memory = SocialMemory(llm_interface=llm)
+        tom_agent = ToMAgent(config=TOM_AGENT_CONFIG, llm_interface=llm, social_memory_interface=social_memory)
+        domain_agent = DomainAgent(config=DOMAIN_AGENT_CONFIG, llm_interface=llm, social_memory_interface=social_memory)
+    except Exception as e:
+        print(f"[Metamind] CRITICAL: Failed to initialize agents: {e}")
+        # Fallback si l'initialisation échoue
+        return {
+            "polarity": "neutral", "intensity": 0.5, "aspects": [],
+            "evidence": "Agent initialization failed.", "confidence": 0.1,
+            "source": "metamind_init_failure", "recommendation": {}
+        }
+
+    # --- ÉTAPE 1: ToMAgent (Génération) ---
+    tom_hypotheses = []
+    try:
+        tom_hypotheses = tom_agent.process(user_input=user_input, conversation_context=conversation_context) or []
+        if not tom_hypotheses:
+            print("[Metamind] ToMAgent produced no hypotheses. Continuing to fallback.")
+        else:
+            print(f"[Metamind] ToMAgent generated {len(tom_hypotheses)} hypotheses.")
+    except Exception as e:
+        print(f"[Metamind] Error during ToMAgent processing: {e}")
+        tom_hypotheses = []
+
+    # --- ÉTAPE 2: DomainAgent (Notation) ---
+    domain_hypotheses = []
+    if tom_hypotheses:  # N'exécutez que si l'étape 1 a réussi
         try:
-            social_memory = SocialMemory(llm_interface=llm)
-            tom_agent = ToMAgent(config=TOM_AGENT_CONFIG, llm_interface=llm, social_memory_interface=social_memory)
-            domain_agent = DomainAgent(config=DOMAIN_AGENT_CONFIG, llm_interface=llm, social_memory_interface=social_memory)
+            domain_hypotheses = domain_agent.process(tom_hypotheses, user_input, conversation_context)
+            print(f"[Metamind] DomainAgent scored {len(domain_hypotheses)} hypotheses.")
+        except Exception as e:
+            print(f"[Metamind] Error during DomainAgent processing: {e}")
+            # En cas d'échec du DomainAgent, nous gardons les hypothèses brutes du ToM
+            domain_hypotheses = tom_hypotheses
+    else:
+        print("[Metamind] Skipping DomainAgent (no ToM hypotheses).")
 
-            tom_hypotheses = tom_agent.process(user_input=user_input, conversation_context=conversation_context) or []
+    # 'domain_hypotheses' contient maintenant les hypothèses (notées si DomainAgent a réussi)
 
-            formatted_context = domain_agent._format_conversation_context(conversation_context)  # type: ignore[attr-defined]
-            social_summary = str(social_memory.get_summary(user_id="default_user"))
+    # --- ÉTAPE 3: Calcul de l'heuristique (Fallback) ---
+    # Utilise maintenant les hypothèses potentiellement notées
+    pol, conf0 = heuristic_sentiment_from_hypotheses(domain_hypotheses)
 
-            enriched: List[Dict[str, Any]] = []
-            epsilon = getattr(domain_agent, "epsilon", 1e-9)
-            lambda_w = getattr(domain_agent, "lambda_weight", 0.6)
-            for h in tom_hypotheses:
-                try:
-                    p_cond = domain_agent._get_conditional_probability(h, user_input, formatted_context, social_summary)  # type: ignore[attr-defined]
-                except Exception:
-                    p_cond = 0.5
-                try:
-                    p_prior = domain_agent._get_prior_probability(h)  # type: ignore[attr-defined]
-                except Exception:
-                    p_prior = 0.5
-                try:
-                    ig = math.log(max(p_cond, 0.0) + epsilon) - math.log(max(p_prior, 0.0) + epsilon)
-                except Exception:
-                    ig = 0.0
-                score = (lambda_w * float(p_cond)) + ((1 - lambda_w) * float(ig))
+    # --- ÉTAPE 4: Tenter l'appel LLM unique "Final" (Synthèse) ---
+    # Il reçoit maintenant les hypothèses NOTÉES par le DomainAgent
+    full_result = generate_full_analysis_with_llm(
+        llm, user_input, conversation_context, domain_hypotheses, max_retries=1
+    )
 
-                h2 = dict(h)
-                h2["p_cond"] = float(p_cond)
-                h2["p_prior"] = float(p_prior)
-                h2["ig"] = float(ig)
-                h2["score"] = float(score)
-                enriched.append(h2)
+    # --- ÉTAPE 5: Traiter le résultat (inchangé) ---
+    if full_result:
+        # L'appel LLM a réussi !
+        full_result["source"] = "metamind_full (with DomainAgent)"
+        llm_conf = float(full_result.get("confidence", 0.6))
+        # La confiance est le max de l'heuristique ou du LLM
+        full_result["confidence"] = max(llm_conf, conf0)
+        full_result.setdefault("aspects", [])
+        full_result.setdefault("recommendation", {
+            "summary": "N/A", "drivers": "N/A", "actions": []
+        })
+        full_result["domain_hypotheses"] = domain_hypotheses  # Important pour l'analyse de l'interface
 
-            hypotheses = enriched
-        except Exception:
-            hypotheses = []
+        return full_result
 
-    # Heuristic first
-    pol, conf0 = heuristic_sentiment_from_hypotheses(hypotheses)
-    # Try LLM synthesis
-    synth = synthesize_with_llm(llm, user_input, conversation_context, hypotheses, max_retries=1)
-    # Aspects
-    aspects = extract_aspects_with_llm(llm, user_input, conversation_context, max_retries=1)
-
-    if synth:
-        # Merge aspects if missing/empty
-        if not synth.get("aspects"):
-            synth["aspects"] = aspects
-        synth.setdefault("polarity", pol)
-        synth.setdefault("intensity", 0.6 if pol != "neutral" else 0.5)
-        synth.setdefault("evidence", "Consolidated from top hypotheses.")
-        synth["confidence"] = max(float(synth.get("confidence", 0.6)), conf0)
-        synth["source"] = "metamind"
-        # Third-stage: generate concise recommendations based on aspects
-        try:
-            recommendation = generate_recommendation_with_llm(
-                llm=llm,
-                user_input=user_input,
-                conversation_context=conversation_context,
-                aspects=synth.get("aspects", []),
-                polarity=synth.get("polarity", "neutral"),
-                intensity=float(synth.get("intensity", 0.5)),
-            )
-            if recommendation:
-                synth["recommendation"] = recommendation
-        except Exception:
-            pass
-        return synth
-
-    # Fallback: heuristic + aspects
-    result = {
+        # --- FALLBACK (si l'étape 4 échoue) ---
+    print("[Metamind] Full LLM analysis failed. Returning heuristic fallback.")
+    return {
         "polarity": pol,
         "intensity": 0.6 if pol != "neutral" else 0.5,
-        "aspects": aspects,
-        "evidence": "Heuristic fallback from hypotheses.",
+        "aspects": [],  # Important : reste vide
+        "evidence": "Heuristic fallback from hypotheses (LLM analysis failed).",
         "confidence": conf0,
-        "source": "metamind",
+        "source": "metamind_heuristic (with DomainAgent)",
+        "recommendation": {
+            "summary": "LLM analysis failed, using heuristic polarity.",
+            "drivers": f"Heuristic sentiment: {pol}",
+            "actions": ["Review manually: LLM analysis failed to generate insights."]
+        },
+        "domain_hypotheses": domain_hypotheses  # <-- AJOUTEZ CETTE LIGNE
     }
-    # Attempt recommendation generation even on fallback
-    try:
-        recommendation = generate_recommendation_with_llm(
-            llm=llm,
-            user_input=user_input,
-            conversation_context=conversation_context,
-            aspects=aspects,
-            polarity=pol,
-            intensity=result["intensity"],
-        )
-        if recommendation:
-            result["recommendation"] = recommendation
-    except Exception:
-        pass
-    return result
