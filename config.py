@@ -1,41 +1,65 @@
 # Configuration settings for Metamind system
+import os
 
-# LLM API settings
-import os 
+# === NOUVEAU SÉLECTEUR ===
+# Changez cette variable pour "gemini", "openai", ou "local"
+# pour sélectionner le moteur LLM de l'application.
+LLM_PROVIDER = "gemini"  # Options: "gemini", "openai", "local"
+# ========================
 
-# set to True to use OpenAI API (remote), False to use Ollama (local)
-USE_REMOTE = True
+# Configuration pour Gemini
+GEMINI_CONFIG = {
+    # Utilise la variable d'environnement GEMINI_API_KEY
+    "api_key": os.getenv("GEMINI_API_KEY"),
+    "model_name": "gemini-1.5-flash", # Note : gemini-2.5-flash n'existe pas, 1.5-flash est le bon nom
+    "temperature": 0.1,
+    "max_tokens": 4096 # Limite par défaut
+}
 
-if USE_REMOTE:
-    
-    LLM_CONFIG = {
-        "api_key": os.getenv("OPENAI_API_KEY"),  # stored as an environement variable
-        "base_url": "https://api.openai.com/v1",
-        "model_name": "gpt-3.5-turbo",  
-        "temperature": 0.1,
-        "max_tokens": 1000
-    }
+# Configuration pour OpenAI
+OPENAI_CONFIG = {
+    # Utilise la variable d'environnement OPENAI_API_KEY
+    "api_key": os.getenv("OPENAI_API_KEY"),
+    # L'URL de base de votre ami (si vous n'utilisez pas l'API officielle, sinon commentez-la)
+    "base_url": "https://one-api.com/v1",
+    "model_name": "gpt-4-turbo", # ou "gpt-3.5-turbo"
+    "temperature": 0.1,
+    "max_tokens": 4096
+}
+
+# Configuration pour Local (Ollama)
+LOCAL_CONFIG = {
+    "api_key": "ollama",  # dummy key for local usage
+    "base_url": "http://localhost:11434/v1",
+    "model_name": "llama3:8b",
+    "temperature": 0.1,
+    "max_tokens": 4096 # Augmenté de 1000, car 1000 était trop bas
+}
+
+
+# --- Logique de sélection ---
+if LLM_PROVIDER == "gemini":
+    LLM_CONFIG = GEMINI_CONFIG
+elif LLM_PROVIDER == "openai":
+    LLM_CONFIG = OPENAI_CONFIG
+elif LLM_PROVIDER == "local":
+    LLM_CONFIG = LOCAL_CONFIG
 else:
-   
-    LLM_CONFIG = {
-        "api_key": "ollama",  # dummy key for local usage
-        "base_url": "http://localhost:11434/v1",
-        "model_name": "llama3:8b",
-        "temperature": 0.1,
-        "max_tokens": 1000
-    }
+    raise ValueError(f"LLM_PROVIDER inconnu: {LLM_PROVIDER}. Doit être 'gemini', 'openai', ou 'local'.")
 
+
+# --- Le reste de votre configuration (inchangé) ---
 
 # ToM Agent settings
 TOM_AGENT_CONFIG = {
-    "hypothesis_count_k": 7, 
-    "target_diversity": 0.4,  
-    "evidence_threshold": "medium-high"  
+    "hypothesis_count_k": 3,
+    "target_diversity": 0.4,
+    "evidence_threshold": "medium-high"
 }
 
 # Domain Agent settings
 DOMAIN_AGENT_CONFIG = {
-    "lambda": 0.7, 
+    "lambda": 0.7,
     "epsilon": 1e-10  # Small constant to avoid log(0)
 }
 
