@@ -87,7 +87,7 @@ class DomainAgent(BaseAgent):
             M_t=social_memory_summary,
             hypotheses_json=hypotheses_json
         )
-        response_text = self.llm.generate(prompt, response_schema=schema, temperature=0.2, max_tokens=4096)
+        response_text = self.llm.generate(prompt, response_schema=schema, temperature=0.2, max_tokens=8192)
 
         parsed_data = parse_json_from_string(response_text)
         prob_list = []
@@ -124,7 +124,7 @@ class DomainAgent(BaseAgent):
             template=prompt_template,
             hypotheses_json=hypotheses_json
         )
-        response_text = self.llm.generate(prompt, response_schema=schema, temperature=0.2, max_tokens=4096)
+        response_text = self.llm.generate(prompt, response_schema=schema, temperature=0.2, max_tokens=8192)
 
         parsed_data = parse_json_from_string(response_text)
         prob_list = []

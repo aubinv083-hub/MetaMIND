@@ -39,7 +39,7 @@ class ToMAgent(BaseAgent):
             prompt,
             response_schema=schema,
             temperature=0.5,
-            max_tokens=4096 # Utilise la config par défaut
+            max_tokens=8192 # Utilise la config par défaut
         )
 
         hypotheses = self._parse_batch_hypothesis_generation(raw_response)

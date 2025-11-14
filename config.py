@@ -5,9 +5,9 @@ import os
 LLM_CONFIG = {
     # Utilise la variable d'environnement GEMINI_API_KEY
     "api_key": os.getenv("GEMINI_API_KEY"),
-    "model_name": "gemini-1.5-flash",
+    "model_name": "gemini-2.5-flash",
     "temperature": 0.1,
-    "max_tokens": 4096 # Limite par défaut pour les appels (ex: ToM, Domain)
+    "max_tokens": 8192 # Limite par défaut pour les appels (ex: ToM, Domain)
 }
 
 # --- Configuration des Agents ---

@@ -24,7 +24,7 @@ class GeminiLLM(BaseLLM):
         # mais est géré par le SDK s'il trouve la variable d'env.
 
         self.model = GenerativeModel(model_name=self.config.get("model_name", "gemini-1.5-flash"))
-        self.default_max_tokens = self.config.get("max_tokens", 4096)
+        self.default_max_tokens = self.config.get("max_tokens", 8192)
         self.default_temperature = self.config.get("temperature", 0.7)
 
     def generate(self, prompt: str, response_schema: Optional[Dict[str, Any]] = None, **kwargs) -> str:

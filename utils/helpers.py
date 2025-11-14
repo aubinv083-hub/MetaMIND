@@ -1,5 +1,6 @@
 import json
 import re
+from typing import Any
 
 
 def parse_json_from_string(text: str) -> Any:

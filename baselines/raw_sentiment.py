@@ -34,7 +34,7 @@ def baseline_sentiment_json(
     last_text = None
     for attempt in range(max_retries + 1):
         # Utilise la limite de 4096 tokens
-        last_text = llm.generate(prompt, response_schema=schema, temperature=0.2, max_tokens=4096)
+        last_text = llm.generate(prompt, response_schema=schema, temperature=0.2, max_tokens=8192)
         parsed = parse_json_from_string(last_text)
 
         if isinstance(parsed, dict) and parsed.get("polarity"):
