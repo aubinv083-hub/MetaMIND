@@ -1,230 +1,191 @@
-# Prompts for Stage 1: Theory-of-Mind (ToM) Agent
+# --- 1. DÉFINITIONS DES SCHÉMAS JSON ---
+
+_TOM_HYPOTHESIS_GENERATION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "hypotheses": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "type": {"type": "string", "enum": ["Belief", "Desire", "Intention", "Emotion", "Thought", "Unknown"]},
+                    "description": {"type": "string"}
+                },
+                "required": ["type", "description"]
+            }
+        }
+    },
+    "required": ["hypotheses"]
+}
+
+_DOMAIN_PROBABILITY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "probabilities": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "probability": {"type": "number", "minimum": 0.0, "maximum": 1.0}
+                },
+                "required": ["id", "probability"]
+            }
+        }
+    },
+    "required": ["probabilities"]
+}
+
+_BASELINE_SENTIMENT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "polarity": {"type": "string", "enum": ["positive", "neutral", "negative"]},
+        "intensity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        "aspects": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "sentiment": {"type": "string", "enum": ["positive", "neutral", "negative"]},
+                    "evidence": {"type": "string"}
+                },
+                "required": ["name", "sentiment", "evidence"]
+            }
+        },
+        "evidence": {"type": "string"},
+        "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        "source": {"type": "string"}
+    },
+    "required": ["polarity", "intensity", "aspects", "evidence", "confidence", "source"]
+}
+
+_FULL_ANALYSIS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "polarity": {"type": "string", "enum": ["positive", "neutral", "negative"]},
+        "intensity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        "evidence": {"type": "string"},
+        "aspects": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "sentiment": {"type": "string", "enum": ["positive", "neutral", "negative"]},
+                    "evidence": {"type": "string"}
+                },
+                "required": ["name", "sentiment"]
+            }
+        },
+        "recommendation": {
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string"},
+                "drivers": {"type": "string"},
+                "actions": {
+                    "type": "array",
+                    "items": {"type": "string"}
+                }
+            },
+            "required": ["summary", "drivers", "actions"]
+        }
+    },
+    "required": ["polarity", "intensity", "confidence", "evidence", "aspects", "recommendation"]
+}
+
+# --- 2. PROMPTS POUR LES AGENTS ---
+
 TOM_AGENT_PROMPTS = {
-    "contextual_analysis": """
-Contextual Analysis Task
-Input:
-- User's current statement (u_t): {u_t}
-- Conversational context (C_t):
+    "mental_state_hypothesis_generation": {
+        "prompt": """
+Generate {k} JSON hypotheses based on the user input.
+For each hypothesis, provide ONLY the "type" (Belief, Desire, Intention, Emotion, or Thought) and "description" (the explanation).
+Respond ONLY with the JSON.
+
+[User Input]:
+{u_t}
+
+[Conversation History]:
 {C_t}
-Objective:
-Generate 3-5 commonsense interpretations of the user’s unstated needs by:
-1. Identifying key semantic triggers in the utterance.
-2. Mapping these triggers to plausible psychosocial motivations.
-3. Considering cultural and linguistic norms for indirect communication.
-Output Format (one interpretation per line):
-- Interpretation: [Explanation] (Contextual Support: [Relevant C_t Excerpt])
 """,
-    "memory_integration": """
-Memory Integration Task
-Input:
-- Proposed hypothesis: {selected_common_sense_interpretation}
-- Social memory database (M_t):
-{M_t}
-Objective: Assess the hypothesis's alignment with past interactions and user profile.
-Output Format:
-"Hypothesis [ID] shows [strong/medium/weak] memory alignment (Score: [1-5]). Key corroborations: [List relevant memory items or observations]."
-""",
-    "mental_state_typology": """
-Mental State Typology Task
-Input:
-- Utterance (u_t): {u_t}
-- Top Hypothesis (interpretation): {interpretation}
-- Memory Correlations (findings): {findings}
-Objective: Classify the primary mental state type for the hypothesis.
-Classification Markers:
-- Belief: Cognitive representations of reality.
-- Desire: Preferences or goal states.
-- Intention: Action-oriented plans.
-- Emotion: Affective states.
-- Thought: Conscious reasoning processes.
-Output Format:
-- Primary Marker: [Belief/Desire/Intention/Emotion/Thought] (Confidence: [Percentage])
-  Rationale: [Psychological justification]
-""",
-    "mental_state_hypothesis_generation": """  # Renamed from mental_state_space_planning for clarity
-Generate Mental State Hypothesis Task
-
-Objective: Based on the user's input, conversation context, and social memory, generate a plausible mental state hypothesis. Focus on the mental state type: {T_focus}.
-
-Inputs:
-- User Input (u_t): {u_t}
-- Conversational Context (C_t):
-{C_t}
-- Social Memory Summary (M_t):
-{M_t}
-- Target Mental State Type (T_focus): {T_focus}
-
-Instructions:
-1.  Analyze the provided inputs.
-2.  Formulate a hypothesis about the user's mental state, specifically aligning with the target type {T_focus}.
-3.  The hypothesis should be a concise explanation.
-
-Output Format (Strictly follow this format):
-Type: [The {T_focus} type, e.g., Belief, Desire, Intention, Emotion, Thought]
-Description: [A 1-2 sentence natural language explanation of the hypothesis]
-"""
+        "schema": _TOM_HYPOTHESIS_GENERATION_SCHEMA
+    }
 }
 
-# Prompts for Stage 2: Domain Agent
 DOMAIN_AGENT_PROMPTS = {
-    "constraint_refinement": """
-Domain Constraint Refinement Task
+    "conditional_probability": {
+        "prompt": """
+Evaluate plausibility (0.0-1.0) based on context.
+ONLY JSON. NO EXPLANATIONS.
+Follow this format example:
+{{"probabilities": [{{"id": "hyp_1", "probability": 0.5}}, {{"id": "hyp_2", "probability": 0.9}}]}}
 
-Objective: Refine the given hypothesis based on domain-specific rules and constraints.
-
-Inputs:
-- Original Hypothesis Explanation (h_i_explanation): {h_i_explanation}
-- Original Hypothesis Type (h_i_type): {h_i_type}
-- Original Hypothesis ID (h_i_id): {h_i_id}
-
-Instructions:
-1.  Identify elements in '{h_i_explanation}' that may conflict with or need adjustment based on the '{domain_rule_type}' constraints specified in '{constraint_specifications}'.
-2.  Re-interpret and revise the hypothesis explanation to be compliant and appropriate.
-3.  If the core nature of the hypothesis changes, suggest a revised type.
-
-Output Format (Strictly follow this format):
-Revised Hypothesis Explanation: [Your socially compliant and refined interpretation of the hypothesis]
-Revised Hypothesis Type: [Original type, or a new type if significantly altered, e.g., Belief, Desire]
-Modification Log: [Briefly describe changes made, e.g., "Adjusted tone for formality based on cultural rule X", "Removed ethically sensitive implication Y"]
-""",
-    "conditional_probability": """
-Estimate Contextual Plausibility (P_cond) Task
-
-Objective: Assess the contextual plausibility of the given refined hypothesis based on the user's prompt, conversation context, and social memory. Output a single probability score between 0.0 (very unlikely) and 1.0 (very likely).
-
-Inputs:
-- Refined Hypothesis Explanation (h_tilde_i_explanation): {h_tilde_i_explanation}
-- Refined Hypothesis Type (h_tilde_i_type): {h_tilde_i_type}
-- User Prompt (u_t): {u_t}
-- Conversational Context (C_t):
+[User Input]:
+{u_t}
+[Conversation History]:
 {C_t}
-- Social Memory Summary (M_t):
-{M_t}
-
-Output Format (Return only the score):
-[A single float number between 0.0 and 1.0]
+[Hypotheses to evaluate]:
+{hypotheses_json}
 """,
-    "prior_probability": """
-Estimate Prior Plausibility (P_prior) Task
+        "schema": _DOMAIN_PROBABILITY_SCHEMA
+    },
 
-Objective: Assess the general, context-independent plausibility of this type of hypothesis. Output a single probability score between 0.0 (very unlikely) and 1.0 (very likely).
+    "prior_probability": {
+        "prompt": """
+Evaluate general plausibility (0.0-1.0).
+ONLY JSON. NO EXPLANATIONS.
+Follow this format example:
+{{"probabilities": [{{"id": "hyp_1", "probability": 0.5}}, {{"id": "hyp_2", "probability": 0.9}}]}}
 
-Inputs:
-- Refined Hypothesis Explanation (h_tilde_i_explanation): {h_tilde_i_explanation}
-- Refined Hypothesis Type (h_tilde_i_type): {h_tilde_i_type}
-
-Output Format (Return only the score):
-[A single float number between 0.0 and 1.0]
-"""
+[Hypotheses to evaluate]:
+{hypotheses_json}
+""",
+        "schema": _DOMAIN_PROBABILITY_SCHEMA
+    },
+    "constraint_refinement": "..." # Non utilisé dans cette version
 }
 
-# Baseline Sentiment JSON Prompt
-BASELINE_SENTIMENT_JSON = """
-You are a sentiment analysis model. Analyze the user's sentiment strictly as JSON.
-
-Inputs:
-- User Input (u_t): {u_t}
-- Conversational Context (C_t):
-{C_t}
-
-Rules:
-- Output ONLY valid JSON. No preamble or code fences.
-- Schema:
-{{
-  "polarity": "positive|neutral|negative",
-  "intensity": 0.0-1.0,
-  "aspects": [{{"name": str, "sentiment": "positive|neutral|negative", "evidence": str}}],
-  "evidence": str,
-  "confidence": 0.0-1.0,
-  "source": "baseline"
-}}
-"""
-
-# MetaMind Sentiment Synthesis JSON Prompt
-SENTIMENT_SYNTHESIS_JSON = """
-You are consolidating sentiment from multiple mental-state hypotheses.
-
-Inputs:
-- User Input (u_t): {u_t}
-- Conversational Context (C_t):
-{C_t}
-- Top Hypotheses (H): JSON array with fields:
-  - explanation (str)
-  - type (Belief|Desire|Intention|Emotion|Thought|Unknown)
-  - score (float)
-  - p_cond (float)
-  - ig (float)
-
-Task:
-- Weigh hypotheses by score (primary), also consider p_cond and ig.
-- Produce a single sentiment summary with aspects and evidence.
-
-Rules:
-- Output ONLY valid JSON (no extra text).
-- Schema:
-{{
-  "polarity": "positive|neutral|negative",
-  "intensity": 0.0-1.0,
-  "aspects": [{{"name": str, "sentiment": "positive|neutral|negative", "evidence": str}}],
-  "evidence": str,
-  "confidence": 0.0-1.0,
-  "source": "metamind"
-}}
-- Ensure "source" is "metamind".
-- Use concise evidence quoting the user/context where possible.
-- If sentiment is mixed, prefer the dominant aspect-weighted polarity.
-- Confidence reflects agreement between top hypotheses.
-"""
-
-# Aspect Extraction JSON Prompt
-ASPECT_EXTRACTION_JSON = """
-Identify product-related aspects in the user's message and assign per-aspect sentiment.
-
-Inputs:
-- User Input (u_t): {u_t}
-- Conversational Context (C_t):
-{C_t}
-
-Guidance:
-- Focus on aspects like: product quality, UX/usability, performance, pricing/value, features, support.
-- Use brief evidence spans from the text where possible.
-
-Rules:
-- Output ONLY valid JSON. No preamble or code fences.
-- Schema:
-{{
-  "aspects": [{{"name": str, "sentiment": "positive|neutral|negative", "evidence": str}}]
-}}
-"""
-
-# Recommendation/Insight JSON Prompt based on aspects and sentiment
-RECOMMENDATION_SUMMARY_JSON = """
-Create a concise business insight and recommendation based on the user's sentiment and aspects.
-
-Inputs:
-- User Input (u_t): {u_t}
-- Conversational Context (C_t):
-{C_t}
-- Sentiment Polarity: {polarity}
-- Sentiment Intensity: {intensity}
-- Aspects (JSON array of objects with name, sentiment, evidence):
-{aspects_json}
-
-Rules:
-- If polarity is positive: briefly state that the customer is satisfied and why (reference aspects and evidence where possible). Keep actions minimal.
-- If polarity is neutral or negative: provide a short set of actionable recommendations (2-4 bullets) aligned to the aspects and evidence.
-- Output ONLY valid JSON. No preamble or code fences.
-- Schema:
-{{
-  "summary": str,          # one-sentence overview
-  "drivers": str,          # brief explanation of why (referencing aspects)
-  "actions": [str]         # short actionable recommendations (can be empty if positive)
-}}
-"""
+# --- 3. PROMPTS EXTRA (POUR SENTIMENT.PY) ---
 
 EXTRA_SENTIMENT_PROMPTS = {
-    "BASELINE_SENTIMENT_JSON": BASELINE_SENTIMENT_JSON,
-    "SENTIMENT_SYNTHESIS_JSON": SENTIMENT_SYNTHESIS_JSON,
-    "ASPECT_EXTRACTION_JSON": ASPECT_EXTRACTION_JSON,
-    "RECOMMENDATION_SUMMARY_JSON": RECOMMENDATION_SUMMARY_JSON,
+
+    "BASELINE_SENTIMENT_JSON": {
+        "prompt": """
+Sentiment analysis. ONLY JSON. NO EXPLANATIONS.
+Follow this format example:
+{{"polarity": "negative", "intensity": 0.8, "confidence": 0.9, "aspects": [{{"name": "battery", "sentiment": "negative", "evidence": "dies fast"}}], "evidence": "The battery dies fast", "source": "baseline"}}
+
+[User Input]:
+{u_t}
+
+[Conversation History]:
+{C_t}
+""",
+        "schema": _BASELINE_SENTIMENT_SCHEMA
+    },
+
+    "FULL_ANALYSIS_JSON": {
+        "prompt": """
+Full JSON sentiment analysis. Respond in ENGLISH.
+Your task is to:
+1.  **Analyze and weigh** the raw hypotheses in [Pre-generated Hypotheses].
+2.  Based on this analysis, determine the final "polarity", "intensity", "confidence", and "evidence".
+3.  Extract all relevant "aspects".
+4.  Generate a "recommendation" (summary, drivers, actions).
+
+DO NOT add explanations. Produce ONLY the JSON.
+
+[User Input]:
+{u_t}
+
+[Conversation History]:
+{C_t}
+
+[Pre-generated Hypotheses]:
+{hypotheses_json}
+""",
+        "schema": _FULL_ANALYSIS_SCHEMA
+    }
 }

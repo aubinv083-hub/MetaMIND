@@ -1,109 +1,90 @@
 from typing import Dict, List, Any, Optional, Tuple
 from .base_agent import BaseAgent
 from prompts.prompt_templates import TOM_AGENT_PROMPTS
+from utils.helpers import parse_json_from_string
+import json
 
 class ToMAgent(BaseAgent):
     """
-    Theory-of-Mind (ToM) Agent: Generates mental state hypotheses.
-    Implements the first stage of the Metamind system.
+    Theory-of-Mind (ToM) Agent: Generates mental state hypotheses in a batch.
     """
+
     def __init__(self, config: Dict[str, Any], llm_interface: Any, social_memory_interface: Any):
-        """
-        Initialize the ToM Agent.
-        
-        Args:
-            config: Configuration for the ToM Agent.
-            llm_interface: Interface to the language model.
-            social_memory_interface: Interface to the social memory.
-        """
         super().__init__(config, llm_interface)
         self.social_memory = social_memory_interface
-        self.hypothesis_count_k = config.get("hypothesis_count_k", 7) # Ensure this key matches your config
-        # Initialize self.tom_prompts here if _contextual_analysis is to be used
-        self.tom_prompts = TOM_AGENT_PROMPTS 
+        self.hypothesis_count_k = config.get("hypothesis_count_k", 3) # 3 est plus rapide
+        self.tom_prompts = TOM_AGENT_PROMPTS
 
     def process(self, user_input: str, conversation_context: List[Dict[str, str]]) -> List[Dict[str, Any]]:
         """
-        Generate a set of mental state hypotheses based on user input and context.
-        
-        Args:
-            user_input: Current user utterance.
-            conversation_context: Previous conversation history.
-            
-        Returns:
-            A list of candidate mental state hypotheses.
+        Generate a set of mental state hypotheses based on user input and context
+        by calling the LLM ONCE for a batch generation.
         """
-        # commonsense_interpretations = self._contextual_analysis(user_input, conversation_context)
-        hypotheses = []
         formatted_context = self._format_conversation_context(conversation_context)
-        social_memory_summary = str(self.social_memory.get_summary(user_id="default_user")) # Or a more structured summary
+        social_memory_summary = str(self.social_memory.get_summary(user_id="default_user"))
 
-        for i in range(self.hypothesis_count_k):
-            current_focus_type = self._get_next_hypothesis_type_focus(i)
-            prompt = self._format_prompt(
-                template=self.tom_prompts["mental_state_hypothesis_generation"], # Use the specific prompt key
-                u_t=user_input,
-                C_t=formatted_context,
-                M_t=social_memory_summary,
-                T_focus=current_focus_type 
-            )
-            
-            raw_hypothesis_data = self.llm.generate(prompt)
-            parsed_hypothesis = self._parse_hypothesis_generation(raw_hypothesis_data, i, expected_type=current_focus_type)
-            if parsed_hypothesis:
-                hypotheses.append(parsed_hypothesis)
-        
+        prompt_info = self.tom_prompts["mental_state_hypothesis_generation"]
+        prompt_template = prompt_info["prompt"]
+        schema = prompt_info["schema"]
+
+        prompt = self._format_prompt(
+            template=prompt_template,
+            u_t=user_input,
+            C_t=formatted_context,
+            M_t=social_memory_summary,
+            k=self.hypothesis_count_k
+        )
+
+        raw_response = self.llm.generate(
+            prompt,
+            response_schema=schema,
+            temperature=0.5,
+            max_tokens=4096 # Utilise la config par défaut
+        )
+
+        hypotheses = self._parse_batch_hypothesis_generation(raw_response)
         return hypotheses
 
-    def _contextual_analysis(self, user_input: str, conversation_context: List[Dict[str, str]]) -> List[Dict[str, Any]]:
-        """
-        Perform contextual analysis to generate initial interpretations.
-        (Corresponds to 'Contextual Analysis Task' in details.tex)
-        """
+    def _parse_batch_hypothesis_generation(self, llm_response: str) -> List[Dict[str, Any]]:
+            """
+            Parse the single JSON response containing a list of hypotheses.
+            """
+            try:
+                parsed_data = parse_json_from_string(llm_response)
 
-        prompt = self._format_prompt(self.tom_prompts["contextual_analysis"], u_t=user_input, C_t=self._format_conversation_context(conversation_context))
-        response = self.llm.generate(prompt)
-        interpretations = self._parse_contextual_analysis_response(response)
-        return interpretations
+                if not parsed_data:
+                    print(f"[ToMAgent] Error: JSON response was null or empty. Response: {llm_response}")
+                    return []
 
-    def _get_next_hypothesis_type_focus(self, index: int) -> str:
-        """
-        Helper to cycle through hypothesis types for diversity.
-        """
-        types = ["Belief", "Desire", "Intention", "Emotion", "Thought"]
-        return types[index % len(types)]
+                hypotheses_list = []
+                if isinstance(parsed_data, list):
+                    hypotheses_list = parsed_data
+                elif "hypotheses" in parsed_data and isinstance(parsed_data["hypotheses"], list):
+                    hypotheses_list = parsed_data["hypotheses"]
+                elif "mental_state_hypotheses" in parsed_data and isinstance(parsed_data["mental_state_hypotheses"], list):
+                    hypotheses_list = parsed_data["mental_state_hypotheses"]
+                else:
+                    print(f"[ToMAgent] Error: JSON missing 'hypotheses' list. Response: {llm_response}")
+                    return []
 
-    def _parse_hypothesis_generation(self, llm_response: str, hypothesis_index: int, expected_type: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        try:
-            lines = llm_response.strip().split('\n')
-            hypothesis_data = {}
-            for line in lines:
-                if ":" in line:
-                    key, value = line.split(":", 1)
-                    key = key.strip().lower()
-                    value = value.strip()
-                    if key == "type":
-                        hypothesis_data["type"] = value
-                    elif key == "description":
-                        hypothesis_data["explanation"] = value # Matching 'explanation' used elsewhere
-            
-            # Ensure essential fields are present
-            if "explanation" not in hypothesis_data:
-                # If parsing fails to find description, use the whole response as description
-                # and try to infer type or use expected_type
-                hypothesis_data["explanation"] = llm_response.strip()
-            
-            if "type" not in hypothesis_data and expected_type:
-                hypothesis_data["type"] = expected_type
-            elif "type" not in hypothesis_data:
-                 hypothesis_data["type"] = "Unknown"
+                formatted_hypotheses = []
+                for i, h in enumerate(hypotheses_list):
+                    desc = h.get("description", h.get("hypothesis_text", h.get("hypothesis")))
+                    h_type = h.get("type", h.get("hypothesis_type"))
 
-            return {
-                "id": f"hyp_{hypothesis_index + 1}",
-                "explanation": hypothesis_data.get("explanation"),
-                "type": hypothesis_data.get("type"),
-                "evidential_basis": {"linguistic_signals": "N/A", "contextual_drivers": "N/A", "memory_anchors": "N/A"} # Placeholder
-            }
-        except Exception as e:
-            print(f"[ToMAgent] Error parsing hypothesis: {e}\nResponse: {llm_response}")
-            return None
+                    if not desc or not h_type:
+                        print(f"[ToMAgent] Warning: Skipping malformed hypothesis: {h}")
+                        continue
+
+                    formatted_hypotheses.append({
+                        "id": f"hyp_{i + 1}",
+                        "explanation": desc,
+                        "type": h_type,
+                        # C'est ici que le placeholder "N/A" a été ajouté
+                        "evidential_basis": {"linguistic_signals": "N/A", "contextual_drivers": "N/A", "memory_anchors": "N/A"}
+                    })
+                return formatted_hypotheses
+
+            except Exception as e:
+                print(f"[ToMAgent] Unexpected error parsing hypotheses: {e}\nResponse: {llm_response}")
+                return []

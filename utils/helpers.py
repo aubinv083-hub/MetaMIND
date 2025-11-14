@@ -1,61 +1,57 @@
-import logging
 import json
-from typing import Optional, Dict, Any
+import re
 
-def setup_logger(name: str, level: int = logging.INFO) -> logging.Logger:
+
+def parse_json_from_string(text: str) -> Any:
     """
-    Set up a basic logger.
-
-    Args:
-        name: The name of the logger.
-        level: The logging level (e.g., logging.INFO, logging.DEBUG).
-
-    Returns:
-        A configured logger instance.
+    Tries to extract a JSON object or list from a string that might
+    contain extra text (like "Here is the JSON: ... ```json ... ```").
     """
-    logger = logging.getLogger(name)
-    if not logger.handlers: # Avoid adding multiple handlers if already configured
-        logger.setLevel(level)
-        formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-        
-        # Console handler
-        ch = logging.StreamHandler()
-        ch.setLevel(level)
-        ch.setFormatter(formatter)
-        logger.addHandler(ch)
-        
-    return logger
-
-def parse_json_from_string(json_string: str, logger: Optional[logging.Logger] = None) -> Optional[Dict[str, Any]]:
-    """
-    Safely parse a JSON string, which might be embedded in a larger text
-    or have imperfections (e.g., from LLM output).
-
-    Args:
-        json_string: The string potentially containing JSON.
-        logger: Optional logger instance for error reporting.
-
-    Returns:
-        A dictionary if parsing is successful, None otherwise.
-    """
-    if not json_string:
+    if not text or not isinstance(text, str):
         return None
 
-    # Try to find JSON within ```json ... ``` blocks or as a whole
+    # 1. Essayer une analyse directe
     try:
-
-        return json.loads(json_string)
+        return json.loads(text)
     except json.JSONDecodeError:
-        # Attempt 2: Look for JSON within markdown-style code blocks
+        pass  # Continuer pour essayer d'extraire
+
+    # 2. Essayer d'extraire d'un bloc de code markdown
+    # (Ex: ```json ... ```)
+    match = re.search(r'```(?:json)?\s*([\s\S]*?)\s*```', text, re.IGNORECASE)
+    if match:
+        json_str = match.group(1).strip()
         try:
-            start_index = json_string.find('{')
-            end_index = json_string.rfind('}')
-            if start_index != -1 and end_index != -1 and end_index > start_index:
-                potential_json = json_string[start_index : end_index + 1]
-                return json.loads(potential_json)
-        except json.JSONDecodeError as e_inner:
-            if logger:
-                logger.error(f"Failed to parse JSON from string. Error: {e_inner}. String: '{json_string[:200]}...'", exc_info=False)
-            else:
-                print(f"Error: Failed to parse JSON from string. Error: {e_inner}. String: '{json_string[:200]}...'", flush=True)
+            return json.loads(json_str)
+        except json.JSONDecodeError as e:
+            print(f"Error: Failed to parse extracted JSON markdown. Error: {e}. String: {json_str[:200]}...")
+            return None  # L'extraction a échoué
+
+    # 3. Essayer de trouver le premier '{' ou '['
+    # (Ex: "Here is the result: {"key": "value"}")
+    first_brace = text.find('{')
+    first_bracket = text.find('[')
+
+    start_index = -1
+
+    if first_brace == -1 and first_bracket == -1:
+        return None  # Aucun JSON trouvé
+
+    if first_brace != -1 and first_bracket != -1:
+        start_index = min(first_brace, first_bracket)
+    elif first_brace != -1:
+        start_index = first_brace
+    else:
+        start_index = first_bracket
+
+    json_str = text[start_index:]
+
+    # 4. Essayer de parser la sous-chaîne
+    try:
+        return json.loads(json_str)
+    except json.JSONDecodeError:
+        pass  # Échec
+
+    # 5. Échec final
+    print(f"Error: Failed to parse JSON from string. String: {text[:200]}...")
     return None
